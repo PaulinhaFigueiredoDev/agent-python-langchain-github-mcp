@@ -1,9 +1,16 @@
 # Agente Python para consultas ao GitHub via MCP
 
-Agente de linha de comando que recebe perguntas em linguagem natural e responde em português com dados do GitHub. O LangChain coordena as consultas, o modelo `qwen2.5:3b` roda localmente com o Ollama e o servidor GitHub MCP fornece as ferramentas em modo somente leitura.
+![Python 3.11](https://img.shields.io/badge/Python-3.11-23395B?style=flat-square&logo=python&logoColor=white)
+![LangChain](https://img.shields.io/badge/LangChain-Orquestra%C3%A7%C3%A3o-225C56?style=flat-square)
+![Ollama com Qwen2.5 3B](https://img.shields.io/badge/Ollama-Qwen2.5%203B-405482?style=flat-square)
+![GitHub MCP somente leitura](https://img.shields.io/badge/GitHub%20MCP-Somente%20leitura-59467A?style=flat-square&logo=github&logoColor=white)
+[![Licença MIT](https://img.shields.io/badge/Licen%C3%A7a-MIT-44546A?style=flat-square)](LICENSE)
+
+> Agente Python que consulta repositórios, issues e commits do GitHub a partir de perguntas em linguagem natural no terminal. O LangChain coordena as consultas ao GitHub MCP em modo somente leitura, e o modelo `qwen2.5:3b` roda localmente com Ollama para responder em português.
 
 ## Índice
 
+- [Fluxo de execução do agente](#fluxo-de-execução-do-agente)
 - [Configuração no Windows](#configuração-no-windows)
 - [Configuração no macOS ou Linux](#configuração-no-macos-ou-linux)
 - [Como testar o agente](#como-testar-o-agente)
@@ -12,11 +19,31 @@ Agente de linha de comando que recebe perguntas em linguagem natural e responde 
 ## Funcionalidades
 
 - Descobre as ferramentas disponíveis no GitHub MCP a cada execução e disponibiliza até cinco por etapa para o modelo.
-- Busca repositórios por login do GitHub, organização ou linguagem.
+- Busca repositórios por nome de pessoas, organização ou linguagem.
 - Consulta issues e commits de um repositório informado no formato `dono/repositorio`.
-- Nas listagens, o prompt orienta o modelo a apresentar os nomes ou títulos com os respectivos links.
+- Nas listagens, o prompt orienta o modelo (LLM) a apresentar os nomes ou títulos com os respectivos links.
 
-Para buscar os repositórios de uma pessoa, informe o login dela no GitHub. A consulta por nome completo pode retornar zero resultados mesmo quando a pessoa tem um perfil.
+## Fluxo de execução do agente
+
+O exemplo **“Liste 3 repositórios do addyosmani.”** acompanha a descoberta das ferramentas do GitHub MCP, a busca com `search_repositories` e a montagem da resposta pelo modelo local. A legenda identifica o papel de cada componente pela cor.
+
+[![Fluxo numerado da consulta ao GitHub MCP, com a saída real no terminal e a legenda dos componentes](docs/diagrama-atividades-github-mcp.png)](docs/diagrama-atividades-github-mcp.png)
+
+<details>
+<summary>Ler a saída do terminal em texto</summary>
+
+Aqui estão três dos 185 repositórios do addyosmani:
+
+1. **[agent-skills](https://github.com/addyosmani/agent-skills)**
+   - Descrição: Produção-grade habilidades de engenharia de código para agentes de codificação de inteligência artificial.
+2. **[critical](https://github.com/addyosmani/critical)**
+   - Descrição: Extração e inline de CSS crítico em páginas HTML.
+3. **[backbone-fundamentals](https://github.com/addyosmani/backbone-fundamentals)**
+   - Descrição: Um livro Creative-Commons sobre Backbone.js para iniciantes e usuários avançados.
+
+</details>
+
+Para rodar a mesma consulta, veja [os comandos de teste para seu sistema](#outros-comandos-para-testar).
 
 ## Configuração no Windows
 
@@ -193,6 +220,10 @@ Escolha um comando do seu sistema. Copie a linha inteira, cole no terminal e pre
 ```
 
 ```bat
+.venv\Scripts\python.exe agent.py "Liste os 5 repositórios da google com mais estrelas."
+```
+
+```bat
 .venv\Scripts\python.exe agent.py "Liste 3 issues abertas de langchain-ai/langchain."
 ```
 
@@ -204,6 +235,10 @@ Escolha um comando do seu sistema. Copie a linha inteira, cole no terminal e pre
 
 ```bash
 .venv/bin/python agent.py "Liste 3 repositórios do addyosmani."
+```
+
+```bash
+.venv/bin/python agent.py "Liste os 5 repositórios da google com mais estrelas."
 ```
 
 ```bash
@@ -223,3 +258,7 @@ Se você executar o script sem passar uma pergunta, ele usa a consulta de exempl
    - **Com `ollama serve`.** Pressione **Ctrl+C** na janela em que rodou esse comando.
    - **Pelo aplicativo.** Clique no ícone do Ollama na barra de menus do Mac ou na bandeja do Windows e escolha **Sair (Quit)**.
    - **Como serviço do sistema no Linux.** Se você configurou o Ollama com `systemd`, rode `sudo systemctl stop ollama`.
+
+## Licença
+
+Distribuído sob a [licença MIT](LICENSE).

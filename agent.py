@@ -2,7 +2,10 @@
 
 import argparse  # Lê a pergunta passada pelo terminal.
 import asyncio  # Inicia a função assíncrona que consulta o servidor MCP.
+import json
 import os  # Lê o token nas variáveis de ambiente.
+import re
+import sys
 from pathlib import Path  # Monta o caminho do .env a partir do caminho do script.
 
 from dotenv import load_dotenv  # Carrega as variáveis do arquivo .env.
@@ -16,15 +19,37 @@ from langsmith import tracing_context  # Controla o rastreamento desta execuçã
 # O número da issue permite montar o link, e o objeto commit contém a mensagem.
 CAMPOS_EQUIVALENTES = {"list_issues": {"html_url": "number"}, "list_commits": {"title": "commit"}}
 
+# As descrições orientam tanto a seleção quanto a chamada de cada ferramenta.
+DESCRICOES_DE_BUSCA = {
+    "search_users": (
+        "Localiza o login de uma pessoa pelo nome completo. Use query='Nome Sobrenome in:fullname'."
+    ),
+    "search_repositories": (
+        "Busca repositórios por login, organização ou linguagem. Em user:LOGIN, use o login informado "
+        "na pergunta ou retornado por search_users."
+    ),
+}
+
+# Reconhece pedidos diretos de repositórios por nome completo no terminal.
+BUSCA_REPOSITORIOS_POR_NOME = re.compile(
+    r"(?:(?:liste|mostre|busque|encontre|quais s[ãa]o os)\s+)?"
+    r"(?:(?P<quantidade>[1-9]\d*)\s+)?reposit[oó]rios?\s+(?P<preposicao>d[aeo])\s+"
+    r"(?P<pessoa>uma pessoa chamada\s+)?"
+    r"(?!(?:organiza[çc][ãa]o|linguagem|usu[aá]ri[oa]|perfil|empresa|equipe|[aá]rea)\b)"
+    r"(?P<nome>[^\W\d_]+(?:[-'][^\W\d_]+)*(?:\s+[^\W\d_]+(?:[-'][^\W\d_]+)*)+)"
+    r"[.!?]?",
+    re.IGNORECASE,
+)
+
 # Orienta o agente a chamar ferramentas e responder com os dados que elas retornam.
 SYSTEM_PROMPT = """Você consulta o GitHub com ferramentas e responde em português.
 Use as descrições das ferramentas disponíveis para escolher as que atendem à pergunta.
 Para consultar dados atuais, faça a chamada da ferramenta antes de responder.
 
 Escolha a primeira ferramenta pelo que o usuário informou:
-1. Nome completo de uma pessoa: search_users com o nome. Para buscar os repositórios
-   dessa pessoa, faça uma segunda chamada a search_repositories com user:LOGIN,
-   substituindo LOGIN pelo campo login obtido na primeira resposta.
+1. Nome completo de uma pessoa: chame search_users com o nome e aguarde o resultado.
+   Para buscar os repositórios dessa pessoa, chame search_repositories com user:LOGIN,
+   usando o campo login retornado. Se houver vários perfis plausíveis, peça confirmação.
 2. Login do perfil, organização ou tema: search_repositories. Use user:LOGIN,
    org:NOME ou language:NOME conforme a pergunta.
 3. Issues de um repositório: list_issues, com owner e repo separados. Para uma
@@ -63,8 +88,82 @@ async def ajustar_argumentos(chamada, executar):
     # Envia a chamada com os argumentos ajustados e aguarda a resposta da ferramenta.
     return await executar(chamada.override(args=argumentos))
 
+
+def identificar_busca_por_nome(pergunta):
+    busca = BUSCA_REPOSITORIOS_POR_NOME.fullmatch(pergunta.strip())
+    if busca and busca["preposicao"].casefold() == "de" and not busca["pessoa"]:
+        # Pedidos como "repositórios de código aberto" seguem a seleção geral.
+        partes = busca["nome"].split()
+        if not (partes[0][0].isupper() and partes[-1][0].isupper()):
+            return None
+    return busca
+
+
+def itens_da_busca(resultado):
+    # O GitHub MCP retorna o JSON dentro de um bloco de texto.
+    if isinstance(resultado, list):
+        for bloco in resultado:
+            if isinstance(bloco, dict) and bloco.get("type") == "text":
+                resultado = bloco.get("text")
+                break
+    if isinstance(resultado, str):
+        try:
+            resultado = json.loads(resultado)
+        except json.JSONDecodeError:
+            return None
+    if isinstance(resultado, dict) and isinstance(resultado.get("items"), list):
+        return resultado["items"]
+    return None
+
+
+def pedir_login(logins):
+    logins_por_chave = {login.casefold(): login for login in logins}
+    while True:
+        try:
+            escolha = input("Digite um dos logins acima ou pressione Enter para cancelar.\n> ").strip()
+        except EOFError:
+            return None
+        if not escolha:
+            return None
+        login = logins_por_chave.get(escolha.removeprefix("@").casefold())
+        if login:
+            return login
+        print("Escolha um dos logins listados.")
+
+
+async def buscar_repositorios_por_nome(
+    nome, quantidade, search_users, search_repositories, *, interativo=False
+):
+    perfis = itens_da_busca(await search_users.ainvoke({"query": f"{nome} in:fullname"}))
+    if perfis is None:
+        return f"O GitHub não devolveu um resultado válido para a busca por {nome}."
+
+    logins = list(dict.fromkeys(perfil["login"] for perfil in perfis if perfil.get("login")))
+    if not logins:
+        return f"Nenhum perfil encontrado no GitHub para {nome}."
+    if len(logins) > 1:
+        opcoes = ", ".join(f"@{login}" for login in logins)
+        pergunta = f"Encontrei vários perfis para {nome}. Qual login você quer consultar? {opcoes}."
+        if not interativo:
+            return f"{pergunta}\nExecute o agente novamente com o login na pergunta."
+        print(pergunta)
+        login = pedir_login(logins)
+        if login is None:
+            return "Consulta cancelada."
+    else:
+        login = logins[0]
+
+    resultado = await search_repositories.ainvoke({"query": f"user:{login}", "perPage": quantidade})
+    repositorios = itens_da_busca(resultado)
+    if repositorios is None:
+        return f"O GitHub não devolveu um resultado válido para os repositórios de @{login}."
+    if not repositorios:
+        return f"Nenhum repositório encontrado para @{login}."
+    return "\n".join(f"- [{repo['name']}]({repo['html_url']})" for repo in repositorios[:quantidade])
+
+
 # Função principal que configura o cliente, carrega ferramentas e envia a pergunta ao agente.
-async def main(pergunta: str) -> None:
+async def main(pergunta: str, *, interativo: bool = False) -> None:
     # Carrega o .env ao lado do script e lê GITHUB_TOKEN do ambiente.
     load_dotenv(Path(__file__).with_name(".env"))
     token = os.getenv("GITHUB_TOKEN")
@@ -91,6 +190,29 @@ async def main(pergunta: str) -> None:
     for ferramenta in ferramentas:
         # Converte ToolException em uma mensagem de erro que o modelo pode ler.
         ferramenta.handle_tool_error = True
+        descricao = DESCRICOES_DE_BUSCA.get(ferramenta.name)
+        if descricao:
+            ferramenta.description = f"{descricao}\n\n{ferramenta.description}"
+
+    busca_por_nome = identificar_busca_por_nome(pergunta)
+    if busca_por_nome:
+        ferramentas_por_nome = {tool.name: tool for tool in ferramentas}
+        try:
+            search_users = ferramentas_por_nome["search_users"]
+            search_repositories = ferramentas_por_nome["search_repositories"]
+        except KeyError:
+            raise SystemExit("O GitHub MCP não disponibilizou as ferramentas para buscar por nome.") from None
+
+        with tracing_context(enabled=False):
+            texto = await buscar_repositorios_por_nome(
+                busca_por_nome["nome"],
+                int(busca_por_nome["quantidade"] or 5),
+                search_users,
+                search_repositories,
+                interativo=interativo,
+            )
+        print(texto)
+        return
 
     # Monta um catálogo com o nome e a descrição de cada ferramenta descoberta.
     catalogo = "\n".join(f"- {tool.name}: {tool.description}" for tool in ferramentas)
@@ -137,4 +259,5 @@ if __name__ == "__main__":
         help="Pergunta em linguagem natural sobre informações do GitHub.",
     )
     # Inicia a função assíncrona que consulta o servidor MCP.
-    asyncio.run(main(parser.parse_args().pergunta))
+    interativo = sys.stdin.isatty() and sys.stdout.isatty()
+    asyncio.run(main(parser.parse_args().pergunta, interativo=interativo))
