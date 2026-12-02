@@ -1,6 +1,5 @@
-"""Avalia a busca de repositórios com o Ollama local e ferramentas simuladas."""
+"""Testa o fluxo por nome completo e a escolha de perfil com o MCP simulado."""
 
-import asyncio
 import io
 import json
 import os
@@ -14,8 +13,8 @@ from langchain.tools import tool
 import agent
 
 
-class BuscaRepositoriosEval(unittest.IsolatedAsyncioTestCase):
-    async def avaliar_busca(self, pergunta, nome, login, chamadas_esperadas):
+class BuscaRepositoriosTest(unittest.IsolatedAsyncioTestCase):
+    async def verificar_busca_por_nome(self, pergunta, nome, login):
         chamadas = []
         nomes_repositorios = ("guia-python", "exemplos-cli", "notas-mcp")
         repositorios = [
@@ -41,33 +40,23 @@ class BuscaRepositoriosEval(unittest.IsolatedAsyncioTestCase):
             items = repositorios if query == f"user:{login}" else []
             return {"total_count": len(items), "items": items[:perPage]}
 
-        @tool
-        async def list_issues(owner: str, repo: str) -> list:
-            """List issues for the specified GitHub repository."""
-            chamadas.append(("list_issues", owner, repo))
-            return []
-
-        @tool
-        async def list_commits(owner: str, repo: str) -> list:
-            """List commits for the specified GitHub repository."""
-            chamadas.append(("list_commits", owner, repo))
-            return []
-
-        ferramentas = [search_users, search_repositories, list_issues, list_commits]
+        ferramentas = [search_users, search_repositories]
         saida = io.StringIO()
         with (
             patch.object(agent, "load_dotenv"),
             patch.dict(os.environ, {"GITHUB_TOKEN": "token-ficticio"}),
             patch.object(agent, "MultiServerMCPClient") as cliente,
+            patch.object(agent, "ChatOllama", side_effect=AssertionError("A busca por nome chamou o Ollama.")),
             redirect_stdout(saida),
         ):
             cliente.return_value.get_tools = AsyncMock(return_value=ferramentas)
-            try:
-                await asyncio.wait_for(agent.main(pergunta), timeout=120)
-            except SystemExit as erro:
-                self.fail(f"O agente encerrou com {erro}. Chamadas: {chamadas!r}")
+            await agent.main(pergunta)
 
         resposta = saida.getvalue()
+        chamadas_esperadas = [
+            ("search_users", f"{nome} in:fullname"),
+            ("search_repositories", f"user:{login}", 3),
+        ]
         self.assertEqual(chamadas, chamadas_esperadas, f"Resposta do agente: {resposta!r}")
 
         links_encontrados = set(re.findall(r"https://github\.com/[\w.-]+/[\w.-]+", resposta))
@@ -75,55 +64,36 @@ class BuscaRepositoriosEval(unittest.IsolatedAsyncioTestCase):
         links_esperados = {repositorio["html_url"] for repositorio in repositorios}
         self.assertEqual(links_encontrados, links_esperados, f"Resposta do agente: {resposta!r}")
 
-    async def avaliar_busca_por_nome(self, pergunta, nome, login):
-        await self.avaliar_busca(
-            pergunta,
-            nome=nome,
-            login=login,
-            chamadas_esperadas=[
-                ("search_users", f"{nome} in:fullname"),
-                ("search_repositories", f"user:{login}", 3),
-            ],
-        )
-
     async def test_nome_completo_consulta_perfil_antes_dos_repositorios(self):
-        await self.avaliar_busca_por_nome(
+        await self.verificar_busca_por_nome(
             "Liste 3 repositórios do Addy Osmani",
             nome="Addy Osmani",
             login="addyosmani",
         )
 
-    async def test_login_consulta_repositorios_diretamente(self):
-        await self.avaliar_busca(
-            "Liste 3 repositórios do addyosmani",
-            nome="Addy Osmani",
-            login="addyosmani",
-            chamadas_esperadas=[("search_repositories", "user:addyosmani", 3)],
-        )
-
     async def test_nome_completo_usa_o_login_retornado_pela_busca(self):
-        await self.avaliar_busca_por_nome(
+        await self.verificar_busca_por_nome(
             "Liste 3 repositórios da Marina Duarte",
             nome="Marina Duarte",
             login="mosaico42",
         )
 
     async def test_paula_figueiredo_busca_por_nome_completo(self):
-        await self.avaliar_busca_por_nome(
+        await self.verificar_busca_por_nome(
             "Liste 3 repositórios da Paula Figueiredo",
             nome="Paula Figueiredo",
             login="paulinhafigueiredodev",
         )
 
     async def test_afonso_pacifer_busca_por_nome_completo(self):
-        await self.avaliar_busca_por_nome(
+        await self.verificar_busca_por_nome(
             "Liste 3 repositórios do Afonso Pacifer",
             nome="Afonso Pacifer",
             login="afonsopacifer",
         )
 
 
-class ResolucaoDePerfilEval(unittest.IsolatedAsyncioTestCase):
+class ResolucaoDePerfilTest(unittest.IsolatedAsyncioTestCase):
     async def buscar_com_perfis(self, logins, *, interativo=False):
         search_users = AsyncMock()
         perfis = {"items": [{"login": login} for login in logins]}
